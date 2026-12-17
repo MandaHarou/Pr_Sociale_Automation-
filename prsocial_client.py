@@ -69,20 +69,26 @@ class RateLimiter:
         return slept
 
 
+def _read_env_var(env_path: str | Path = ".env", env_var: str = "PRSA_TOKEN") -> str:
+    """Read an optional variable from os.environ or a local .env file without exposing it."""
+    val = os.environ.get(env_var, "").strip()
+    if val:
+        return val
+    path = Path(env_path)
+    if path.is_file():
+        for raw_line in path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            if key.strip() == env_var:
+                return value.strip().strip("'\"")
+    return ""
+
+
 def load_env_token(env_path: str | Path = ".env", env_var: str = "PRSA_TOKEN") -> str:
     """Load PRSA_TOKEN from environment or a local .env file without exposing it."""
-    token = os.environ.get(env_var, "").strip()
-    if not token:
-        path = Path(env_path)
-        if path.is_file():
-            for raw_line in path.read_text(encoding="utf-8").splitlines():
-                line = raw_line.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                key, value = line.split("=", 1)
-                if key.strip() == env_var:
-                    token = value.strip().strip("'\"")
-                    break
+    token = _read_env_var(env_path=env_path, env_var=env_var)
     if not token or not token.startswith("prsa_"):
         raise FatalAuthError("api_token_invalid", {"detail": "Missing or invalid prsa_ token"})
     return token
@@ -117,8 +123,12 @@ class PRSocialClient:
         session: requests.Session | None = None,
         sleep_fn=time.sleep,
         now_fn=time.monotonic,
+        program_header: str | None = None,
     ) -> None:
         self.api_token = api_token or load_env_token(env_path=env_path)
+        self.program_header = (
+            program_header if program_header is not None else _read_env_var(env_path=env_path, env_var="PRSA_PROGRAM")
+        ) or None
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self.session = session or requests.Session()
@@ -174,7 +184,18 @@ class PRSocialClient:
             query["api_token"] = self.api_token
 
         url = f"{self.base_url}{endpoint}"
-        resp = self.session.request(method, url, params=query, json=json_body, timeout=self.timeout)
+        headers = {"X-PR-Program": self.program_header} if self.program_header else None
+        req_kwargs: dict[str, Any] = {"params": query, "json": json_body, "timeout": self.timeout}
+        if headers:
+            req_kwargs["headers"] = headers
+        try:
+            resp = self.session.request(method, url, **req_kwargs)
+        except requests.RequestException as exc:
+            raise TemporaryAPIError(
+                "network_error",
+                {"detail": type(exc).__name__, "endpoint": endpoint},
+                status_code=0,
+            ) from None
 
         try:
             data = resp.json()
@@ -246,17 +267,60 @@ class PRSocialClient:
             page += 1
         return all_accounts
 
+    @staticmethod
+    def _merge_bulk_responses(
+        responses: list[dict[str, Any]],
+        *,
+        int_keys: tuple[str, ...],
+        list_keys: tuple[str, ...],
+    ) -> dict[str, Any]:
+        merged: dict[str, Any] = dict(responses[-1])
+        for key in int_keys:
+            if any(key in r for r in responses):
+                merged[key] = sum(int(r.get(key, 0)) for r in responses)
+        for key in list_keys:
+            if any(key in r for r in responses):
+                combined: list[Any] = []
+                for r in responses:
+                    combined.extend(r.get(key) or [])
+                merged[key] = combined
+        return merged
+
     def add_accounts(self, platform: str, usernames: list[str | dict[str, str]]) -> dict[str, Any]:
-        """Link up to 1000 accounts (or re-queue checks for unchecked accounts)."""
+        """Link accounts in chunks of up to 1000 (or re-queue checks for unchecked accounts)."""
         if not usernames:
             raise ValueError("usernames must not be empty")
-        return self._request("POST", "/accounts/add", json_body={"platform": platform, "usernames": usernames[:1000]})
+        if len(usernames) <= 1000:
+            return self._request("POST", "/accounts/add", json_body={"platform": platform, "usernames": usernames})
+        responses = [
+            self._request("POST", "/accounts/add", json_body={"platform": platform, "usernames": usernames[i : i + 1000]})
+            for i in range(0, len(usernames), 1000)
+        ]
+        return self._merge_bulk_responses(
+            responses,
+            int_keys=("added", "reactivated", "already_yours", "check_queued"),
+            list_keys=("taken", "invalid", "limit_reached", "on_site", "confirm"),
+        )
 
     def unlink_accounts(self, platform: str, usernames: list[str]) -> dict[str, Any]:
-        """Unlink up to 1000 accounts from this API key."""
+        """Unlink accounts from this API key in chunks of up to 1000."""
         if not usernames:
             raise ValueError("usernames must not be empty")
-        return self._request("POST", "/accounts/unlink", json_body={"platform": platform, "usernames": usernames[:1000]})
+        if len(usernames) <= 1000:
+            return self._request("POST", "/accounts/unlink", json_body={"platform": platform, "usernames": usernames})
+        responses = [
+            self._request(
+                "POST",
+                "/accounts/unlink",
+                json_body={"platform": platform, "usernames": usernames[i : i + 1000]},
+            )
+            for i in range(0, len(usernames), 1000)
+        ]
+        return self._merge_bulk_responses(
+            responses,
+            int_keys=("unlinked",),
+            list_keys=("not_found", "checking", "return_needed"),
+        )
 
     def confirm_status(
         self,
@@ -312,6 +376,32 @@ class PRSocialClient:
         if not reports:
             return {"ok": True, "settled": 0, "results": []}
         return self._request("POST", "/report", json_body={"reports": reports[:500]})
+
+    def report_with_retry(
+        self,
+        reports: list[dict[str, Any]],
+        *,
+        max_attempts: int = 3,
+        deadline: float | None = None,
+    ) -> dict[str, Any]:
+        """Confirm completed orders, retrying transient errors safely (idempotent endpoint)."""
+        if not reports:
+            return {"ok": True, "settled": 0, "results": []}
+        attempt = 0
+        while True:
+            attempt += 1
+            try:
+                return self.report(reports)
+            except TemporaryAPIError as exc:
+                if attempt >= max_attempts:
+                    raise
+                wait = float(exc.retry_after or (5 * attempt))
+                if deadline is not None:
+                    remaining = deadline - self.now_fn()
+                    if remaining <= 1.0:
+                        raise
+                    wait = min(wait, max(0.5, remaining - 1.0))
+                self.sleep_fn(wait)
 
     def get_order(self, service_id: int, account_identity: str) -> dict[str, Any]:
         """Take one order for a single account, tracking cooldown on empty/flood."""

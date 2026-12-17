@@ -10,12 +10,14 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import random
+import shutil
 import sys
 import time
 from typing import Any
 
-from ig_executor import ActionResult, InstagramExecutor, has_local_profile, interactive_login
+from ig_executor import ActionResult, InstagramExecutor, has_local_profile, import_sessionid, interactive_login
 from prsocial_client import (
+    ASSIGNMENT_TTL_SECONDS,
     FatalAuthError,
     PRSocialClient,
     PRSocialError,
@@ -199,6 +201,41 @@ def sort_services_for_profit(services: list[dict[str, Any]], *, prefer_follow_fi
     )
 
 
+def _resolve_instagram_like_service_id(
+    services: list[dict[str, Any]] | None,
+    fallback: int = 2,
+) -> int:
+    """Pick the active Instagram like service_id from /services, falling back to default."""
+    if not services:
+        return fallback
+    candidates = [
+        s for s in services
+        if s.get("platform") == "instagram" and s.get("action") == "like"
+    ]
+    if not candidates:
+        return fallback
+    candidates.sort(key=lambda s: (0 if int(s.get("available", 0)) > 0 else 1, -float(s.get("reward", 0.0))))
+    return int(candidates[0]["service_id"])
+
+
+def _is_until_expired(until_val: Any) -> bool:
+    """Return True when a confirmation 'until' timestamp is clearly in the past."""
+    if not until_val:
+        return False
+    if isinstance(until_val, (int, float)):
+        return datetime.now(timezone.utc).timestamp() > float(until_val)
+    if isinstance(until_val, str):
+        raw = until_val.strip().replace("Z", "+00:00")
+        try:
+            dt = datetime.fromisoformat(raw)
+        except ValueError:
+            return False
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return datetime.now(timezone.utc) > dt
+    return False
+
+
 def handle_confirmations(
     client: PRSocialClient,
     executor: InstagramExecutor,
@@ -206,7 +243,8 @@ def handle_confirmations(
     state: BotState,
     cfg: dict[str, Any],
     *,
-    like_service_id: int = 2,
+    services: list[dict[str, Any]] | None = None,
+    like_service_id: int | None = None,
     dry_run: bool = False,
     now_fn=time.monotonic,
 ) -> tuple[bool, dict[str, dict[str, Any]]]:
@@ -218,13 +256,18 @@ def handle_confirmations(
     if not required:
         return False, by_user
 
+    resolved_like_sid = (
+        like_service_id
+        if like_service_id is not None
+        else _resolve_instagram_like_service_id(services, fallback=2)
+    )
     profiles_dir = cfg.get("profiles_dir", "profiles")
     csv_path = cfg.get("earnings_csv", "earnings_log.csv")
     now = now_fn()
 
     for uname, info in by_user.items():
         acc = accounts.get(uname)
-        if not acc or not acc.enabled:
+        if not acc or not acc.enabled or acc.check_status == "failed":
             continue
         if state.paused_until.get(uname, 0.0) > now:
             continue
@@ -238,6 +281,10 @@ def handle_confirmations(
             retry = int(info.get("retry_after") or 60)
             state.confirm_retry_until[uname] = max(state.confirm_retry_until.get(uname, 0.0), now + retry)
             continue
+        if cstate == "failed" and int(info.get("retry_after") or 0) > 0:
+            retry = int(info["retry_after"])
+            state.confirm_retry_until[uname] = max(state.confirm_retry_until.get(uname, 0.0), now + retry)
+            continue
         if state.confirm_retry_until.get(uname, 0.0) > now:
             continue
 
@@ -246,12 +293,13 @@ def handle_confirmations(
             continue
 
         order_id: int | None = None
-        target_url: str | None = info.get("post_url") if cstate == "waiting" else None
+        waiting_expired = cstate == "waiting" and _is_until_expired(info.get("until"))
+        target_url: str | None = info.get("post_url") if (cstate == "waiting" and not waiting_expired) else None
 
         if target_url is None:
             try:
-                if client.account_cooldown_remaining(like_service_id, uname) == 0:
-                    order_resp = client.get_order(like_service_id, uname).get("response", {})
+                if client.account_cooldown_remaining(resolved_like_sid, uname) == 0:
+                    order_resp = client.get_order(resolved_like_sid, uname).get("response", {})
                     order_id = order_resp.get("id")
                     target_url = order_resp.get("url")
             except TemporaryAPIError as exc:
@@ -274,7 +322,7 @@ def handle_confirmations(
 
         if target_url is None:
             try:
-                post_resp = client.confirm_status(usernames=[uname], post=True)
+                post_resp = client.confirm_status(usernames=[uname], post=True, fresh=waiting_expired)
                 for item in post_resp.get("accounts", []):
                     if item.get("username") == uname:
                         target_url = item.get("post_url")
@@ -299,7 +347,7 @@ def handle_confirmations(
                     csv_path,
                     order_id=order_id,
                     account=uname,
-                    service_id=like_service_id,
+                    service_id=resolved_like_sid,
                     action="like_confirm",
                     status=chk.get("status", "ok"),
                     reward=chk.get("reward", 0),
@@ -367,12 +415,14 @@ def _flush_reports(
     state: BotState,
     csv_path: str | Path,
     now: float,
+    deadline: float | None = None,
 ) -> int:
     settled_count = 0
+    use_retry = isinstance(client, PRSocialClient)
     for start in range(0, len(pending_reports), 500):
         chunk = pending_reports[start : start + 500]
         payload = [{"order_id": item["order_id"], "account": item["account"]} for item in chunk]
-        resp = client.report(payload)
+        resp = client.report_with_retry(payload, deadline=deadline) if use_retry else client.report(payload)
         rewards_by_order = {item["order_id"]: item.get("reward", 0) for item in chunk}
 
         for res in resp.get("results", []):
@@ -411,12 +461,13 @@ def run_production_cycle(
     sleep_fn=time.sleep,
 ) -> int:
     """Run one full prioritization, batch-fetch, execution, and reporting cycle."""
+    raw_services = client.services()
     confirm_required, confirm_by_user = handle_confirmations(
-        client, executor, accounts, state, cfg, dry_run=dry_run, now_fn=now_fn,
+        client, executor, accounts, state, cfg, services=raw_services, dry_run=dry_run, now_fn=now_fn,
     )
 
     services = sort_services_for_profit(
-        client.services(),
+        raw_services,
         prefer_follow_first=bool(cfg.get("prefer_follow_first", True)),
     )
     if not services:
@@ -465,11 +516,19 @@ def run_production_cycle(
             print(f"  ⚠ Service #{sid} ({action}): {exc.code}")
             continue
 
+        now_after_batch = now_fn()
+        for skip in batch.get("skipped", []) or []:
+            skip_user = skip.get("account")
+            skip_retry = float(skip.get("retry_after") or 0)
+            if skip_user and skip_retry > 0:
+                state.paused_until[skip_user] = max(state.paused_until.get(skip_user, 0.0), now_after_batch + skip_retry)
+
         orders = batch.get("orders", [])
         if not orders:
             continue
 
-        assigned_at = now_fn()
+        assigned_at = now_after_batch
+        ttl_deadline = assigned_at + float(batch.get("ttl") or ASSIGNMENT_TTL_SECONDS)
         pending_reports: list[dict[str, Any]] = []
         print(f"📦 Reçu {len(orders)} ordre(s) pour service #{sid} ({action})")
 
@@ -510,7 +569,7 @@ def run_production_cycle(
         if pending_reports:
             total_reported += _flush_reports(
                 client, pending_reports, service_id=sid, action=action,
-                state=state, csv_path=csv_path, now=now_fn(),
+                state=state, csv_path=csv_path, now=now_fn(), deadline=ttl_deadline,
             )
 
     return total_reported
@@ -523,11 +582,15 @@ def cmd_status(client: PRSocialClient, cfg: dict[str, Any]) -> int:
     print(f"API Health : ok={health.get('ok')} version={health.get('version')} redis={health.get('redis')}")
 
     services = client.services()
+    ig_services = sort_services_for_profit(services, prefer_follow_first=True)
+    follow_rate = max((float(s.get("reward", 0.0)) for s in ig_services if s.get("action") == "follow"), default=0.0)
+    like_rate = max((float(s.get("reward", 0.0)) for s in ig_services if s.get("action") == "like"), default=0.0)
+
     print("\nServices actifs :")
-    for svc in sort_services_for_profit(services, prefer_follow_first=True):
+    for svc in ig_services:
         print(
             f"  #{svc['service_id']} {svc['name']} ({svc['action']}) — "
-            f"${svc['reward']}/action | open={svc.get('available')} | slots={svc.get('slots')} | delay={svc.get('delay')}s"
+            f"${svc['reward']}/action | open={svc.get('available')} | delay={svc.get('delay')}s"
         )
 
     api_accounts = client.list_all_accounts(platform="instagram", status="active")
@@ -547,7 +610,7 @@ def cmd_status(client: PRSocialClient, cfg: dict[str, Any]) -> int:
         follow_lim = lim.get("follow", {})
         f_cap = int((follow_lim.get("day") or {}).get("cap", 0))
         l_cap = int((like_lim.get("day") or {}).get("cap", 0))
-        daily_potential += f_cap * 0.00144 + l_cap * 0.00036
+        daily_potential += f_cap * follow_rate + l_cap * like_rate
         print(
             f"  - {uname}: check={acc.check_status} | confirm={c_state} | "
             f"session_locale={'OUI' if has_prof else 'NON (lancez login)'} | warmup={lim.get('warmup')}"
@@ -599,8 +662,92 @@ def cmd_sync(client: PRSocialClient, cfg: dict[str, Any], add_list: str | None, 
     return 0
 
 
-def cmd_login(client: PRSocialClient, cfg: dict[str, Any], username: str | None) -> int:
-    """Launch interactive Playwright login for a linked or configured account."""
+def cmd_doctor(
+    client: PRSocialClient,
+    cfg: dict[str, Any],
+    *,
+    config_path: str | Path,
+    env_path: str | Path,
+    init_config: bool = False,
+) -> int:
+    """Validate local configuration, API connectivity, Chromium binary, and local sessions."""
+    ok_all = True
+    print("=== PR.SOCIAL Bot Doctor ===")
+    print(f"Token (.env={env_path}) : OK (prsa_... configuré)")
+
+    cfg_file = Path(config_path)
+    example_file = Path("accounts.example.json")
+    if not cfg_file.is_file():
+        if init_config and example_file.is_file():
+            shutil.copyfile(example_file, cfg_file)
+            print(f"Config ({config_path}) : CRÉÉ depuis {example_file}")
+            cfg = load_config(config_path)
+        else:
+            print(f"Config ({config_path}) : ABSENT (lancez avec --init ou copiez accounts.example.json)")
+    else:
+        print(f"Config ({config_path}) : OK ({len(cfg.get('accounts', []))} compte(s) déclaré(s))")
+
+    try:
+        health = client.health()
+        redis_ok = bool(health.get("redis"))
+        print(f"API /health : ok={health.get('ok')} version={health.get('version')} redis={redis_ok}")
+        if not redis_ok:
+            ok_all = False
+    except Exception as exc:
+        print(f"API /health : ÉCHEC ({exc})")
+        ok_all = False
+
+    try:
+        svcs = client.services()
+        ig_svcs = [s for s in svcs if s.get("platform") == "instagram"]
+        print(f"API /services : OK ({len(svcs)} total, {len(ig_svcs)} Instagram)")
+    except PRSocialError as exc:
+        print(f"API /services : ÉCHEC ({exc.code}: {exc.payload})")
+        ok_all = False
+    except Exception as exc:
+        print(f"API /services : ÉCHEC ({exc})")
+        ok_all = False
+
+    try:
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as p:
+            exe = Path(p.chromium.executable_path)
+        if exe.is_file():
+            print(f"Playwright Chromium : OK ({exe})")
+        else:
+            print(f"Playwright Chromium : ABSENT ({exe}) -> lancez `playwright install chromium`")
+            ok_all = False
+    except Exception as exc:
+        print(f"Playwright Chromium : ÉCHEC ({exc})")
+        ok_all = False
+
+    profiles_dir = cfg.get("profiles_dir", "profiles")
+    for entry in cfg.get("accounts", []):
+        raw_name = entry.get("username", "")
+        if not raw_name:
+            continue
+        try:
+            uname = normalize_username(raw_name, instagram=True)
+        except ValueError:
+            print(f"  ⚠ Compte invalide dans {config_path}: {raw_name!r}")
+            ok_all = False
+            continue
+        has_prof = has_local_profile(uname, base_dir=profiles_dir)
+        print(f"  - {uname} (enabled={entry.get('enabled', True)}) : session_locale={'OUI' if has_prof else 'NON'}")
+
+    return 0 if ok_all else 1
+
+
+def cmd_login(
+    client: PRSocialClient,
+    cfg: dict[str, Any],
+    username: str | None,
+    *,
+    sessionid: str | None = None,
+    force: bool = False,
+) -> int:
+    """Launch interactive Playwright login or import a sessionid cookie for an account."""
     api_accounts = client.list_all_accounts(platform="instagram", status="active")
     merged = merge_accounts(api_accounts, cfg)
 
@@ -615,7 +762,11 @@ def cmd_login(client: PRSocialClient, cfg: dict[str, Any], username: str | None)
         username = normalize_username(username, instagram=True)
 
     proxy = merged[username].proxy if username in merged else None
-    ok = interactive_login(username, proxy=proxy, profiles_dir=cfg.get("profiles_dir", "profiles"))
+    profiles_dir = cfg.get("profiles_dir", "profiles")
+    if sessionid:
+        ok = import_sessionid(username, sessionid, proxy=proxy, profiles_dir=profiles_dir)
+    else:
+        ok = interactive_login(username, proxy=proxy, profiles_dir=profiles_dir, force=force)
     return 0 if ok else 1
 
 
@@ -687,6 +838,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--env", default=".env", help="Chemin vers .env contenant PRSA_TOKEN")
 
     sub = parser.add_subparsers(dest="command", required=True)
+    p_doc = sub.add_parser("doctor", help="Vérifie .env, API, Chromium et sessions locales")
+    p_doc.add_argument("--init", action="store_true", help="Crée accounts.json depuis accounts.example.json si absent")
+
     sub.add_parser("status", help="Affiche l'état API, les services et les quotas des comptes")
 
     p_sync = sub.add_parser("sync", help="Synchronise les comptes via /accounts/add ou /accounts/unlink")
@@ -695,6 +849,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_login = sub.add_parser("login", help="Connecte un compte Instagram dans son profil navigateur persistant")
     p_login.add_argument("username", nargs="?", help="Nom du compte Instagram")
+    p_login.add_argument("--sessionid", help="Importe directement le cookie Instagram sessionid sans login UI")
+    p_login.add_argument("--force", action="store_true", help="Force la page de connexion même si une session existe")
 
     p_run = sub.add_parser("run", help="Lance le bot de tâches automatisées")
     p_run.add_argument("--once", action="store_true", help="Exécute un seul cycle puis quitte")
@@ -716,12 +872,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"❌ Configuration token invalide: {exc.payload}")
         return 1
 
+    if args.command == "doctor":
+        return cmd_doctor(client, cfg, config_path=args.config, env_path=args.env, init_config=args.init)
     if args.command == "status":
         return cmd_status(client, cfg)
     if args.command == "sync":
         return cmd_sync(client, cfg, args.add, args.unlink)
     if args.command == "login":
-        return cmd_login(client, cfg, args.username)
+        return cmd_login(client, cfg, args.username, sessionid=args.sessionid, force=args.force)
     if args.command == "run":
         return cmd_run(client, cfg, once=args.once, headed=args.headed, dry_run=args.dry_run, max_loops=args.max_loops)
     return 1
