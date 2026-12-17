@@ -8,6 +8,8 @@ import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
+import requests
+
 from ig_executor import ActionResult, has_local_profile, parse_proxy, profile_dir
 import pr_bot
 from prsocial_client import (
@@ -95,6 +97,43 @@ class TestClientAndHelpers(unittest.TestCase):
         with self.assertRaises(TemporaryAPIError) as ctx429:
             client.services()
         self.assertEqual(ctx429.exception.retry_after, 12)
+
+    def test_program_header_chunking_and_report_retry(self) -> None:
+        clock = FakeClock()
+        session = MagicMock()
+        client = PRSocialClient(
+            api_token="prsa_unit_key",
+            session=session,
+            sleep_fn=clock.sleep,
+            now_fn=clock,
+            program_header="fleetbox/1.3.0",
+        )
+        session.request.return_value = _make_response(200, {"services": []})
+        client.services()
+        self.assertEqual(session.request.call_args.kwargs["headers"], {"X-PR-Program": "fleetbox/1.3.0"})
+
+        session.request.side_effect = [
+            _make_response(200, {"ok": True, "added": 1000, "taken": ["a"], "total_active": 1000}),
+            _make_response(200, {"ok": True, "added": 200, "taken": ["b"], "total_active": 1200}),
+        ]
+        bulk = client.add_accounts("instagram", [f"u_{i}" for i in range(1200)])
+        self.assertEqual(bulk["added"], 1200)
+        self.assertEqual(bulk["taken"], ["a", "b"])
+        self.assertEqual(bulk["total_active"], 1200)
+
+        session.request.side_effect = [
+            _make_response(500, {"error": "server_error"}),
+            _make_response(200, {"ok": True, "settled": 1, "results": [{"order_id": 1, "account": "u_0", "ok": True}]}),
+        ]
+        rep = client.report_with_retry([{"order_id": 1, "account": "u_0"}], max_attempts=3, deadline=clock() + 30)
+        self.assertEqual(rep["settled"], 1)
+
+        session.request.side_effect = requests.ConnectionError("secret api_token=prsa_unit_key leaked")
+        with self.assertRaises(TemporaryAPIError) as net_ctx:
+            client.services()
+        self.assertEqual(net_ctx.exception.code, "network_error")
+        self.assertNotIn("prsa_unit_key", str(net_ctx.exception))
+        self.assertNotIn("prsa_unit_key", str(net_ctx.exception.payload))
 
 
 class TestBotOrchestration(unittest.TestCase):
@@ -247,6 +286,74 @@ class TestBotOrchestration(unittest.TestCase):
                 },
             )
             self.assertTrue(has_local_profile("u1", base_dir=pdir))
+
+    def test_confirmation_dynamic_service_and_failed_retry_after(self) -> None:
+        clock = FakeClock()
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "profiles"
+            _create_fake_profile(pdir, "u_failed")
+            _create_fake_profile(pdir, "u_chk_fail")
+
+            client = MagicMock()
+            client.confirm_status.return_value = {
+                "ok": True,
+                "required": True,
+                "accounts": [
+                    {"username": "u_failed", "state": "failed", "retry_after": 90},
+                    {"username": "u_chk_fail", "state": "none"},
+                ],
+            }
+            executor = MagicMock()
+            accounts = {
+                "u_failed": pr_bot.AccountConfig("u_failed", check_status="passed"),
+                "u_chk_fail": pr_bot.AccountConfig("u_chk_fail", check_status="failed"),
+            }
+            state = pr_bot.BotState()
+            cfg = {"profiles_dir": str(pdir), "earnings_csv": str(Path(tmp) / "earnings.csv")}
+
+            svcs = [{"service_id": 42, "platform": "instagram", "action": "like", "available": 5, "reward": 0.0005}]
+            self.assertEqual(pr_bot._resolve_instagram_like_service_id(svcs), 42)
+            req, _ = pr_bot.handle_confirmations(client, executor, accounts, state, cfg, services=svcs, now_fn=clock)
+            self.assertTrue(req)
+            executor.perform_action.assert_not_called()
+            self.assertAlmostEqual(state.confirm_retry_until["u_failed"], clock.now + 90.0)
+
+    def test_skipped_accounts_apply_pause_and_doctor_ok(self) -> None:
+        clock = FakeClock(start=3000.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "profiles"
+            _create_fake_profile(pdir, "u1")
+            accounts = {"u1": pr_bot.AccountConfig("u1", check_status="passed")}
+
+            client = MagicMock()
+            client.confirm_status.return_value = {"ok": True, "required": False, "accounts": []}
+            client.services.return_value = [
+                {"service_id": 1, "name": "Follow", "platform": "instagram", "action": "follow", "reward": 0.001, "available": 1, "delay": 15}
+            ]
+            client.all_account_limits.return_value = []
+            client.service_cooldown_remaining.return_value = 0.0
+            client.get_orders.return_value = {
+                "ok": True,
+                "ttl": 600,
+                "orders": [],
+                "skipped": [{"account": "u1", "error": "account_limit", "limit": "pace", "retry_after": 45}],
+            }
+            executor = MagicMock()
+            state = pr_bot.BotState()
+            cfg = {"profiles_dir": str(pdir), "earnings_csv": str(Path(tmp) / "earnings.csv"), "action_jitter_sec": [0.0, 0.0]}
+
+            pr_bot.run_production_cycle(client, executor, accounts, state, cfg, now_fn=clock, sleep_fn=clock.sleep)
+            self.assertAlmostEqual(state.paused_until["u1"], clock.now + 45.0)
+
+            client.health.return_value = {"ok": True, "version": "2.1.0", "redis": True}
+            fake_exe = Path(tmp) / "chrome"
+            fake_exe.write_text("bin", encoding="utf-8")
+            cfg_path = Path(tmp) / "accounts.json"
+            cfg_path.write_text('{"accounts": [{"username": "u1"}]}', encoding="utf-8")
+            with patch("playwright.sync_api.sync_playwright") as mock_pw:
+                mock_pw.return_value.__enter__.return_value.chromium.executable_path = str(fake_exe)
+                rc = pr_bot.cmd_doctor(client, {"accounts": [{"username": "u1"}], "profiles_dir": str(pdir)}, config_path=cfg_path, env_path=".env")
+            self.assertEqual(rc, 0)
 
 
 if __name__ == "__main__":

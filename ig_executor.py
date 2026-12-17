@@ -94,6 +94,7 @@ def interactive_login(
     proxy: str | None = None,
     profiles_dir: str | Path = "profiles",
     timeout_sec: int = 300,
+    force: bool = False,
 ) -> bool:
     """Launch visible Chromium so the user can sign in once to Instagram and persist cookies."""
     pdir = profile_dir(username, base_dir=profiles_dir)
@@ -101,8 +102,6 @@ def interactive_login(
     proxy_cfg = parse_proxy(proxy)
 
     print(f"Ouverture du navigateur pour '{username}' ({pdir})...")
-    print("Connectez-vous à Instagram dans la fenêtre (2FA inclus), le profil sera sauvegardé automatiquement.")
-
     with sync_playwright() as p:
         ctx = p.chromium.launch_persistent_context(
             user_data_dir=str(pdir),
@@ -114,6 +113,14 @@ def interactive_login(
         )
         try:
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            if not force and _has_sessionid(ctx):
+                page.goto(INSTAGRAM_HOME, wait_until="domcontentloaded", timeout=45000)
+                time.sleep(1.5)
+                if _has_sessionid(ctx) and "/accounts/login" not in page.url:
+                    print(f"Session Instagram déjà active pour '{username}' (aucune saisie requise).")
+                    return True
+
+            print("Connectez-vous à Instagram dans la fenêtre (2FA inclus), le profil sera sauvegardé automatiquement.")
             page.goto(f"{INSTAGRAM_HOME}accounts/login/", wait_until="domcontentloaded", timeout=45000)
 
             deadline = time.monotonic() + timeout_sec
@@ -126,6 +133,58 @@ def interactive_login(
                     break
                 time.sleep(1.0)
 
+            return _has_sessionid(ctx)
+        finally:
+            ctx.close()
+
+
+def import_sessionid(
+    username: str,
+    sessionid: str,
+    *,
+    proxy: str | None = None,
+    profiles_dir: str | Path = "profiles",
+    verify: bool = True,
+) -> bool:
+    """Inject an Instagram sessionid cookie directly into a persistent profile without UI login."""
+    clean_sid = unquote((sessionid or "").strip())
+    if not clean_sid:
+        raise ValueError("sessionid must not be empty")
+
+    pdir = profile_dir(username, base_dir=profiles_dir)
+    pdir.mkdir(parents=True, exist_ok=True)
+    proxy_cfg = parse_proxy(proxy)
+
+    with sync_playwright() as p:
+        ctx = p.chromium.launch_persistent_context(
+            user_data_dir=str(pdir),
+            headless=True,
+            proxy=proxy_cfg,
+            locale="en-US",
+            user_agent=USER_AGENT,
+            viewport={"width": 1280, "height": 840},
+        )
+        try:
+            ctx.add_cookies([
+                {
+                    "name": "sessionid",
+                    "value": clean_sid,
+                    "domain": ".instagram.com",
+                    "path": "/",
+                    "httpOnly": True,
+                    "secure": True,
+                    "sameSite": "Lax",
+                }
+            ])
+            if verify:
+                page = ctx.pages[0] if ctx.pages else ctx.new_page()
+                page.goto(INSTAGRAM_HOME, wait_until="domcontentloaded", timeout=45000)
+                time.sleep(2.0)
+                if "/accounts/login" in page.url or not _has_sessionid(ctx):
+                    print(f"⚠ Cookie sessionid refusé ou expiré par Instagram pour '{username}'.")
+                    return False
+            time.sleep(1.0)
+            print(f"Cookie sessionid importé et sauvegardé pour '{username}'.")
             return _has_sessionid(ctx)
         finally:
             ctx.close()
@@ -229,6 +288,8 @@ class InstagramExecutor:
             if status_err is not None:
                 return status_err
 
+            self._dismiss_popups(page)
+
             if action == "like":
                 return self._do_like(page)
             return self._do_follow(page)
@@ -267,6 +328,24 @@ class InstagramExecutor:
             if marker in body_text:
                 return ActionResult("account_blocked", f"ig_block:{marker}")
         return None
+
+    def _dismiss_popups(self, page: Page) -> None:
+        """Dismiss common cookie/save-login/notification dialogs inside Instagram modals."""
+        dismiss_pattern = re.compile(
+            r"^(Allow all cookies|Decline optional cookies|Autoriser tous les cookies|"
+            r"Refuser les cookies optionnels|Not Now|Plus tard)$",
+            re.I,
+        )
+        dialogs = page.locator("div[role='dialog']")
+        try:
+            if dialogs.count() == 0:
+                return
+            btn = dialogs.locator("button").filter(has_text=dismiss_pattern).first
+            if self._is_visible(btn, timeout=1000):
+                btn.click(timeout=2000)
+                time.sleep(0.6)
+        except Exception:
+            pass
 
     def _do_like(self, page: Page) -> ActionResult:
         unlike_loc = page.locator(
@@ -307,13 +386,13 @@ class InstagramExecutor:
         if not self._is_visible(header, timeout=6000):
             return ActionResult("broken_link", "profile_header_not_found")
 
-        already_btn = header.locator("button").filter(
+        already_btn = header.locator("button, [role='button']").filter(
             has_text=re.compile(r"^(Following|Requested|Abonné\(e\)|Suivi\(e\)|En attente)$", re.I)
         ).first
         if self._is_visible(already_btn, timeout=1200):
             return ActionResult("done", "already_following")
 
-        follow_btn = header.locator("button").filter(
+        follow_btn = header.locator("button, [role='button']").filter(
             has_text=re.compile(r"^(Follow|Follow Back|Suivre|S’abonner|S'abonner)$", re.I)
         ).first
         if not self._is_visible(follow_btn, timeout=5000):

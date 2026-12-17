@@ -1,4 +1,9 @@
 __pycache__
+*.pyc
+.venv
+venv
 path
 profiles
 .env
+accounts.json
+earnings_log.csv
