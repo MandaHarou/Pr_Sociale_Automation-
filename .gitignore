@@ -7,3 +7,7 @@ profiles
 .env
 accounts.json
 earnings_log.csv
+android/.gradle
+android/build
+android/app/build
+android/local.properties
