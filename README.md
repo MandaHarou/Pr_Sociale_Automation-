@@ -168,3 +168,28 @@ Les résultats sont enregistrés dans `earnings_log.csv`.
 ```bash
 python -m unittest discover -s tests -v
 ```
+
+---
+
+## 7. Version Mobile Android (`.apk`)
+
+Une application Android autonome (`Kotlin` + `Jetpack Compose` + `WebView` persistante) se trouve dans le dossier [android/](android/) :
+
+- **Onglet Config (`Add API Key`) :** chaque utilisateur ajoute et gère sa/ses propre(s) clé(s) `PRSA_TOKEN` (`prsa_...`) avec basculement multi-clés et guide intégré.
+- **Onglet Comptes :** relier/délier un compte Instagram (`/accounts/add`, `/accounts/unlink`), voir `check_status`, confirmation, quotas et connecter Instagram (1 seule fois dans la WebView).
+- **Onglet Tâches :** récupérer un ordre (`/getOrder` ou examen 1er Like), exécuter dans la WebView intégrée (avec bouton d'assistance JS) et valider/libérer en 1 tap (`/check`, `/cancel`, `/ignore`) avant le TTL de 600 s.
+- **Onglet Stats :** guide de démarrage rapide en 3 étapes, santé API, services actifs et cumul des résultats/gains locaux.
+
+### Compiler l'APK sur Linux/macOS/Windows (JDK 17 + Android SDK requis)
+```bash
+cd android
+./gradlew test assembleDebug
+# ou avec Gradle système déjà installé :
+gradle test assembleDebug
+```
+L'APK généré est disponible ici : `android/app/build/outputs/apk/debug/app-debug.apk`.
+Pour l'installer sur un téléphone branché en USB (débogage USB activé) :
+```bash
+adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+```
+
