@@ -1,0 +1,16 @@
+{
+  "accounts": [
+    {
+      "username": "first_acount",
+      "country": null,
+      "proxy": null,
+      "enabled": true
+    }
+  ],
+  "headless": true,
+  "prefer_follow_first": true,
+  "batch_size": 20,
+  "poll_interval_sec": [20, 45],
+  "action_jitter_sec": [2.0, 6.0],
+  "ttl_safety_sec": 520
+}
