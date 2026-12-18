@@ -193,3 +193,34 @@ Pour l'installer sur un téléphone branché en USB (débogage USB activé) :
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
+---
+
+## 8. Version Web + CLI dans Docker
+
+Le projet inclut une interface Web complète (FastAPI + tableau de bord temps réel) partageant la même configuration et les mêmes profils que la CLI.
+
+### Lancer en local (sans Docker)
+```bash
+./.venv/bin/python pr_bot.py web --host 127.0.0.1 --port 8000
+```
+Puis ouvrez `http://127.0.0.1:8000`.
+
+### Lancer avec Docker Compose (Web + CLI)
+```bash
+# Construire et démarrer le conteneur (Web sur http://127.0.0.1:8000)
+docker compose up -d --build
+
+# Utiliser la CLI dans le même conteneur
+docker compose exec prsocial python pr_bot.py doctor
+docker compose exec prsocial python pr_bot.py status
+docker compose exec prsocial python pr_bot.py sync
+docker compose exec prsocial python pr_bot.py login mon_compte_ig --sessionid "VOTRE_SESSIONID"
+```
+
+> Les fichiers persistants (`data/api_keys.json`, `accounts.json`, `.env`, `earnings_log.csv`, `profiles/`) sont montés par volume pour rester partagés entre la Web UI, la CLI et les redémarrages.
+
+Si un comportement anormal persistait à l'ouverture sur l'appareil, récupérez la trace avec 
+```bash
+adb logcat -d AndroidRuntime:E *:S.
+```
+
