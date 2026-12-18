@@ -4,6 +4,8 @@ import android.app.Application
 import android.webkit.CookieManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -48,9 +50,23 @@ data class UiState(
     val igLoggedIn: Boolean = false,
 )
 
-class WorkerViewModel(application: Application) : AndroidViewModel(application) {
-    private val store = LocalStore(application)
-    private val api = PRSocialApi()
+class WorkerViewModel internal constructor(
+    application: Application,
+    private val store: LocalStore,
+    private val api: PRSocialApi,
+    private val sessionCookieReader: () -> Boolean,
+    private val sessionCookieWriter: (String) -> Boolean,
+    private val autoBootstrap: Boolean,
+) : AndroidViewModel(application) {
+
+    constructor(application: Application) : this(
+        application = application,
+        store = LocalStore(application),
+        api = PRSocialApi(),
+        sessionCookieReader = { readInstagramSessionCookie() },
+        sessionCookieWriter = { raw -> writeInstagramSessionCookie(raw) },
+        autoBootstrap = true,
+    )
 
     private val _ui = MutableStateFlow(
         UiState(
@@ -60,7 +76,7 @@ class WorkerViewModel(application: Application) : AndroidViewModel(application) 
             selectedAccount = store.getSelectedAccount(),
             logs = store.getLogs(),
             stats = DashboardStats.compute(store.getLogs()),
-            igLoggedIn = checkInstagramSessionCookie(),
+            igLoggedIn = sessionCookieReader(),
         ),
     )
     val ui: StateFlow<UiState> = _ui.asStateFlow()
@@ -68,10 +84,12 @@ class WorkerViewModel(application: Application) : AndroidViewModel(application) 
     private var ttlJob: Job? = null
 
     init {
-        if (store.getApiToken().startsWith("prsa_")) {
-            refreshAll()
-        } else {
-            refreshHealthOnly()
+        if (autoBootstrap) {
+            if (store.getApiToken().startsWith("prsa_")) {
+                refreshAll()
+            } else {
+                refreshHealthOnly()
+            }
         }
     }
 
@@ -80,14 +98,61 @@ class WorkerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun checkInstagramSessionCookie(): Boolean {
-        val cookies = try {
-            CookieManager.getInstance().getCookie("https://www.instagram.com/") ?: ""
-        } catch (_: Exception) {
-            ""
-        }
-        val active = cookies.contains("sessionid=")
+        val active = sessionCookieReader()
         _ui.update { it.copy(igLoggedIn = active) }
         return active
+    }
+
+    fun importInstagramSessionCookie(rawSessionId: String): Boolean {
+        val clean = try {
+            URLDecoder.decode(rawSessionId.trim(), StandardCharsets.UTF_8.name()).trim()
+        } catch (_: Exception) {
+            rawSessionId.trim()
+        }
+        if (clean.isEmpty()) {
+            showBanner("Le cookie sessionid ne peut pas être vide.", isError = true)
+            return false
+        }
+        val written = sessionCookieWriter(clean)
+        val active = sessionCookieReader() || written
+        _ui.update {
+            it.copy(
+                igLoggedIn = active,
+                webViewUrl = "https://www.instagram.com/",
+            )
+        }
+        showBanner(
+            if (active) "Cookie sessionid importé dans la WebView." else "Cookie enregistré (vérifiez sur Instagram).",
+            isError = !active,
+        )
+        return active
+    }
+
+    companion object {
+        private fun readInstagramSessionCookie(): Boolean {
+            val cm = try {
+                CookieManager.getInstance()
+            } catch (_: Throwable) {
+                return false
+            }
+            val cookiesWww = try { cm.getCookie("https://www.instagram.com/") ?: "" } catch (_: Throwable) { "" }
+            val cookiesRoot = try { cm.getCookie("https://instagram.com/") ?: "" } catch (_: Throwable) { "" }
+            return cookiesWww.contains("sessionid=") || cookiesRoot.contains("sessionid=")
+        }
+
+        private fun writeInstagramSessionCookie(cleanSessionId: String): Boolean {
+            return try {
+                val cm = CookieManager.getInstance()
+                cm.setAcceptCookie(true)
+                val cookieValue = "sessionid=$cleanSessionId; Domain=.instagram.com; Path=/; Secure; HttpOnly"
+                cm.setCookie("https://www.instagram.com/", cookieValue)
+                cm.setCookie("https://instagram.com/", cookieValue)
+                cm.flush()
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
     }
 
     fun saveTokenAndRefresh(newToken: String) {
@@ -256,6 +321,9 @@ class WorkerViewModel(application: Application) : AndroidViewModel(application) 
             } catch (e: PRSocialApiException) {
                 _ui.update { it.copy(isLoading = false) }
                 showBanner(formatApiError(e), isError = true)
+            } catch (e: Exception) {
+                _ui.update { it.copy(isLoading = false) }
+                showBanner("Erreur inattendue : ${e.message ?: e.javaClass.simpleName}", isError = true)
             }
         }
     }
@@ -281,6 +349,9 @@ class WorkerViewModel(application: Application) : AndroidViewModel(application) 
             } catch (e: PRSocialApiException) {
                 _ui.update { it.copy(isLoading = false) }
                 showBanner(formatApiError(e), isError = true)
+            } catch (e: Exception) {
+                _ui.update { it.copy(isLoading = false) }
+                showBanner("Erreur réseau : ${e.message ?: e.javaClass.simpleName}", isError = true)
             }
         }
     }
@@ -373,7 +444,7 @@ class WorkerViewModel(application: Application) : AndroidViewModel(application) 
                     it.copy(
                         isLoading = false,
                         currentOrder = order,
-                        webViewUrl = order.url,
+                        webViewUrl = InstagramWebUrlHelper.normalizeInstagramWebUrl(order.url),
                     )
                 }
                 startTtlCountdown(600)
@@ -385,6 +456,9 @@ class WorkerViewModel(application: Application) : AndroidViewModel(application) 
             } catch (e: PRSocialApiException) {
                 _ui.update { it.copy(isLoading = false) }
                 showBanner(formatApiError(e), isError = true)
+            } catch (e: Exception) {
+                _ui.update { it.copy(isLoading = false) }
+                showBanner("Erreur réseau : ${e.message ?: e.javaClass.simpleName}", isError = true)
             }
         }
     }
@@ -409,6 +483,9 @@ class WorkerViewModel(application: Application) : AndroidViewModel(application) 
             } catch (e: PRSocialApiException) {
                 _ui.update { it.copy(isLoading = false) }
                 showBanner(formatApiError(e), isError = true)
+            } catch (e: Exception) {
+                _ui.update { it.copy(isLoading = false) }
+                showBanner("Erreur réseau : ${e.message ?: e.javaClass.simpleName}", isError = true)
             }
         }
     }
@@ -429,6 +506,9 @@ class WorkerViewModel(application: Application) : AndroidViewModel(application) 
             } catch (e: PRSocialApiException) {
                 _ui.update { it.copy(isLoading = false) }
                 showBanner(formatApiError(e), isError = true)
+            } catch (e: Exception) {
+                _ui.update { it.copy(isLoading = false) }
+                showBanner("Erreur réseau : ${e.message ?: e.javaClass.simpleName}", isError = true)
             }
         }
     }
@@ -449,6 +529,9 @@ class WorkerViewModel(application: Application) : AndroidViewModel(application) 
             } catch (e: PRSocialApiException) {
                 _ui.update { it.copy(isLoading = false) }
                 showBanner(formatApiError(e), isError = true)
+            } catch (e: Exception) {
+                _ui.update { it.copy(isLoading = false) }
+                showBanner("Erreur réseau : ${e.message ?: e.javaClass.simpleName}", isError = true)
             }
         }
     }

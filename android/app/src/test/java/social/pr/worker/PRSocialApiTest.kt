@@ -1,16 +1,22 @@
 package social.pr.worker
 
+import android.app.Application
+import android.content.SharedPreferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import social.pr.worker.data.ApiKeyStoreCodec
 import social.pr.worker.data.DashboardStats
 import social.pr.worker.data.HttpTransport
+import social.pr.worker.data.LocalStore
 import social.pr.worker.data.PRSocialApi
 import social.pr.worker.data.PRSocialApiException
 import social.pr.worker.data.TaskLogEntry
+import social.pr.worker.ui.InstagramWebUrlHelper
+import social.pr.worker.ui.WorkerViewModel
 
 class PRSocialApiTest {
     @Test
@@ -22,6 +28,9 @@ class PRSocialApiTest {
         }
         assertThrows(IllegalArgumentException::class.java) {
             PRSocialApi.normalizeInstagramUsername("a".repeat(31))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            PRSocialApi.normalizeInstagramUsername("https://www.instagram.com/bad user/")
         }
     }
 
@@ -102,5 +111,99 @@ class PRSocialApiTest {
         assertEquals(2, thirdList.size)
         val decoded = ApiKeyStoreCodec.decode(ApiKeyStoreCodec.encode(thirdList))
         assertEquals(thirdList, decoded)
+    }
+
+    @Test
+    fun workerViewModelInitializesSafelyWithoutStartupNpe() {
+        val store = LocalStore(InMemorySharedPreferences())
+        var injectedCookie: String? = null
+        val vm = WorkerViewModel(
+            application = Application(),
+            store = store,
+            api = PRSocialApi(),
+            sessionCookieReader = { injectedCookie != null },
+            sessionCookieWriter = { raw ->
+                injectedCookie = raw
+                true
+            },
+            autoBootstrap = false,
+        )
+        assertFalse(vm.ui.value.igLoggedIn)
+        assertEquals("", vm.ui.value.apiToken)
+        assertTrue(vm.importInstagramSessionCookie("abc%3D123"))
+        assertEquals("abc=123", injectedCookie)
+        assertTrue(vm.ui.value.igLoggedIn)
+        assertEquals("https://www.instagram.com/", vm.ui.value.webViewUrl)
+        assertNotNull(WorkerViewModel::class.java.getConstructor(Application::class.java))
+    }
+
+    @Test
+    fun instagramWebUrlHelperUpgradesHttpAndExtractsIntentFallback() {
+        assertEquals(
+            "https://www.instagram.com/p/XYZ/",
+            InstagramWebUrlHelper.normalizeInstagramWebUrl("http://www.instagram.com/p/XYZ/"),
+        )
+        assertEquals(
+            "https://www.instagram.com/target/",
+            InstagramWebUrlHelper.extractIntentFallbackUrl(
+                "intent://instagram.com/_u/target/#Intent;package=com.instagram.android;S.browser_fallback_url=http%3A%2F%2Fwww.instagram.com%2Ftarget%2F;end",
+            ),
+        )
+        assertFalse(InstagramWebUrlHelper.MOBILE_CHROME_USER_AGENT.contains("; wv)"))
+    }
+}
+
+private class InMemorySharedPreferences : SharedPreferences {
+    private val data = LinkedHashMap<String, Any?>()
+
+    override fun getAll(): MutableMap<String, *> = LinkedHashMap(data)
+    override fun getString(key: String?, defValue: String?): String? = data[key] as? String ?: defValue
+    @Suppress("UNCHECKED_CAST")
+    override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? =
+        (data[key] as? MutableSet<String>) ?: defValues
+    override fun getInt(key: String?, defValue: Int): Int = data[key] as? Int ?: defValue
+    override fun getLong(key: String?, defValue: Long): Long = data[key] as? Long ?: defValue
+    override fun getFloat(key: String?, defValue: Float): Float = data[key] as? Float ?: defValue
+    override fun getBoolean(key: String?, defValue: Boolean): Boolean = data[key] as? Boolean ?: defValue
+    override fun contains(key: String?): Boolean = data.containsKey(key)
+    override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+    override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+
+    override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {
+        private val pending = LinkedHashMap<String, Any?>()
+        private var clearAll = false
+
+        override fun putString(key: String?, value: String?): SharedPreferences.Editor = apply {
+            if (key != null) pending[key] = value
+        }
+        override fun putStringSet(key: String?, values: MutableSet<String>?): SharedPreferences.Editor = apply {
+            if (key != null) pending[key] = values
+        }
+        override fun putInt(key: String?, value: Int): SharedPreferences.Editor = apply {
+            if (key != null) pending[key] = value
+        }
+        override fun putLong(key: String?, value: Long): SharedPreferences.Editor = apply {
+            if (key != null) pending[key] = value
+        }
+        override fun putFloat(key: String?, value: Float): SharedPreferences.Editor = apply {
+            if (key != null) pending[key] = value
+        }
+        override fun putBoolean(key: String?, value: Boolean): SharedPreferences.Editor = apply {
+            if (key != null) pending[key] = value
+        }
+        override fun remove(key: String?): SharedPreferences.Editor = apply {
+            if (key != null) pending[key] = null
+        }
+        override fun clear(): SharedPreferences.Editor = apply { clearAll = true }
+        override fun commit(): Boolean {
+            apply()
+            return true
+        }
+        override fun apply() {
+            if (clearAll) data.clear()
+            for ((k, v) in pending) {
+                if (v == null) data.remove(k) else data[k] = v
+            }
+        }
     }
 }

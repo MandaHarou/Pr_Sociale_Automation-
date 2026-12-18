@@ -1,6 +1,7 @@
 package social.pr.worker.data
 
 import android.content.Context
+import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
@@ -123,8 +124,10 @@ data class DashboardStats(
     }
 }
 
-class LocalStore(context: Context) {
-    private val prefs = context.getSharedPreferences("pr_social_worker_prefs", Context.MODE_PRIVATE)
+class LocalStore internal constructor(private val prefs: SharedPreferences) {
+    constructor(context: Context) : this(
+        context.getSharedPreferences("pr_social_worker_prefs", Context.MODE_PRIVATE),
+    )
 
     fun getApiKeys(): List<ApiKeyProfile> {
         val stored = ApiKeyStoreCodec.decode(prefs.getString(KEY_API_KEYS, "[]") ?: "[]")

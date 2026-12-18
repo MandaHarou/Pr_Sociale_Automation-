@@ -161,7 +161,11 @@ class PRSocialApi(
         fun normalizeInstagramUsername(raw: String): String {
             var value = raw.trim()
             if (value.startsWith("http://") || value.startsWith("https://")) {
-                val path = URI(value).path ?: ""
+                val path = try {
+                    URI(value).path ?: ""
+                } catch (_: Exception) {
+                    throw IllegalArgumentException("URL de profil invalide")
+                }
                 val segments = path.split('/').filter { it.isNotBlank() }
                 require(segments.isNotEmpty()) { "URL de profil invalide" }
                 value = segments.last()

@@ -137,6 +137,10 @@ fun PRSocialWorkerApp(vm: WorkerViewModel = viewModel()) {
                             vm.openInstagramLoginWebView()
                             selectedTab = 2
                         },
+                        onImportSessionId = { raw ->
+                            vm.importInstagramSessionCookie(raw)
+                            selectedTab = 2
+                        },
                         onRefresh = { vm.refreshAll() },
                     )
                     2 -> TasksScreen(
@@ -146,6 +150,7 @@ fun PRSocialWorkerApp(vm: WorkerViewModel = viewModel()) {
                         onCancelOrder = { vm.cancelCurrentOrder() },
                         onIgnoreOrder = { vm.ignoreCurrentOrder() },
                         onOpenLoginWebView = { vm.openInstagramLoginWebView() },
+                        onImportSessionId = { raw -> vm.importInstagramSessionCookie(raw) },
                         onSessionDetected = { vm.checkInstagramSessionCookie() },
                         onJsFeedback = { msg, err -> vm.showBanner(msg, err) },
                     )

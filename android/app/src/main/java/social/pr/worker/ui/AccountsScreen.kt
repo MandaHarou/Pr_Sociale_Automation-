@@ -31,10 +31,19 @@ fun AccountsScreen(
     onUnlinkAccount: (username: String) -> Unit,
     onSelectAccount: (username: String) -> Unit,
     onOpenInstagramLogin: () -> Unit,
+    onImportSessionId: (String) -> Unit,
     onRefresh: () -> Unit,
 ) {
     var usernameInput by remember { mutableStateOf("") }
     var countryInput by remember { mutableStateOf("") }
+    var showSessionDialog by remember { mutableStateOf(false) }
+
+    if (showSessionDialog) {
+        SessionIdImportDialog(
+            onDismiss = { showSessionDialog = false },
+            onConfirm = onImportSessionId,
+        )
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -90,6 +99,12 @@ fun AccountsScreen(
                             if (ui.igLoggedIn) "Session IG WebView active (ouvrir / changer)"
                             else "Connecter Instagram dans l'app (1 fois)",
                         )
+                    }
+                    TextButton(
+                        onClick = { showSessionDialog = true },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Ou importer directement un cookie sessionid")
                     }
                 }
             }
