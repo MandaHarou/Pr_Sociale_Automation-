@@ -1,0 +1,12 @@
+.git
+.venv
+venv
+__pycache__
+*.pyc
+android
+profiles
+data
+.env
+accounts.json
+earnings_log.csv
+tests

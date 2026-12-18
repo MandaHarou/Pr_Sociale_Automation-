@@ -1,0 +1,19 @@
+services:
+  prsocial:
+    build:
+      context: .
+      network: host
+    container_name: prsocial-worker
+    restart: unless-stopped
+    shm_size: "1gb"
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      - PRSA_CHROMIUM_NO_SANDBOX=1
+      - PRSA_KEYS_PATH=/app/data/api_keys.json
+    volumes:
+      - ./data:/app/data
+      - ./profiles:/app/profiles
+      - ./.env:/app/.env
+      - ./accounts.json:/app/accounts.json
+      - ./earnings_log.csv:/app/earnings_log.csv

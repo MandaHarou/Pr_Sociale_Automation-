@@ -4,6 +4,7 @@ __pycache__
 venv
 path
 profiles
+/data/
 .env
 accounts.json
 earnings_log.csv
