@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PR.SOCIAL Worker — Console Web</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="brand-logo">PR</div>
+        <div>
+          <div class="brand-title">PR.SOCIAL</div>
+          <div class="brand-sub">Worker Console v1</div>
+        </div>
+      </div>
+
+      <nav class="nav-list" aria-label="Navigation principale">
+        <button class="nav-item active" data-tab="dashboard">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+          <span>Vue d'ensemble</span>
+        </button>
+        <button class="nav-item" data-tab="accounts">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          <span>Comptes Instagram</span>
+        </button>
+        <button class="nav-item" data-tab="worker">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="6 3 20 12 6 21 6 3"/></svg>
+          <span>Worker &amp; Logs</span>
+        </button>
+        <button class="nav-item" data-tab="stats">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+          <span>Statistiques</span>
+        </button>
+        <button class="nav-item" data-tab="settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+          <span>Clés API &amp; Réglages</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="cli-hint">
+          <div class="cli-hint-title">Accès CLI synchronisé</div>
+          <code>python pr_bot.py status</code>
+        </div>
+      </div>
+    </aside>
+
+    <div class="main-area">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="btn-icon mobile-menu-btn" id="mobile-menu-btn" aria-label="Menu">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
+          <div>
+            <h1 id="page-title">Vue d'ensemble</h1>
+            <p class="page-sub" id="page-subtitle">Pilotage de la flotte Instagram &amp; API PR.SOCIAL v1</p>
+          </div>
+        </div>
+        <div class="topbar-pills">
+          <span class="pill pill-neutral" id="pill-api">API: ...</span>
+          <span class="pill pill-neutral" id="pill-key">Clé: ...</span>
+          <span class="pill pill-neutral" id="pill-worker">Worker: idle</span>
+          <button class="btn btn-secondary btn-sm" id="btn-global-refresh">Actualiser</button>
+        </div>
+      </header>
+
+      <main class="content">
+        <!-- DASHBOARD TAB -->
+        <section class="tab-panel active" id="tab-dashboard">
+          <div id="onboarding-banner" class="banner-card hidden"></div>
+
+          <div class="kpi-grid">
+            <div class="kpi-card">
+              <div class="kpi-label">Gains aujourd'hui (UTC)</div>
+              <div class="kpi-value mono" id="kpi-today-usd">$0.00000</div>
+              <div class="kpi-meta" id="kpi-today-tasks">0 tâche aujourd'hui</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Gains cumulés estimés</div>
+              <div class="kpi-value mono" id="kpi-total-usd">$0.00000</div>
+              <div class="kpi-meta" id="kpi-success-rate">Taux de succès: 0%</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Potentiel max / jour</div>
+              <div class="kpi-value mono" id="kpi-potential-usd">$0.0000</div>
+              <div class="kpi-meta">Selon quotas API actuels</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Comptes prêts</div>
+              <div class="kpi-value mono" id="kpi-ready-accounts">0 / 0</div>
+              <div class="kpi-meta" id="kpi-confirmed-accounts">0 confirmé(s)</div>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-header">
+                <h2>Activité &amp; gains (14 derniers jours)</h2>
+                <span class="badge badge-info">UTC</span>
+              </div>
+              <div id="daily-chart" class="chart-container"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h2>Pilotage rapide du Worker</h2>
+                <span class="badge" id="dash-worker-badge">idle</span>
+              </div>
+              <p class="muted">Exécute automatiquement les tâches disponibles (<code>follow</code> / <code>like</code>), gère le TTL 600s et rapporte les gains.</p>
+              <div class="btn-row wrap">
+                <button class="btn btn-primary" id="dash-btn-start">Démarrer Worker</button>
+                <button class="btn btn-danger hidden" id="dash-btn-stop">Arrêter</button>
+                <button class="btn btn-secondary" id="dash-btn-once">1 Cycle réel</button>
+                <button class="btn btn-secondary" id="dash-btn-dry">Dry-run</button>
+              </div>
+              <div class="worker-mini-stats" id="dash-worker-meta"></div>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-header">
+                <h2>Services Instagram actifs</h2>
+                <span class="muted small" id="services-count">0 service</span>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>ID</th>
+                      <th>Service</th>
+                      <th>Action</th>
+                      <th>Reward</th>
+                      <th>Dispo</th>
+                      <th>Délai</th>
+                    </tr>
+                  </thead>
+                  <tbody id="dash-services-body"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h2>Dernières tâches exécutées</h2>
+                <button class="btn btn-ghost btn-sm" data-goto="stats">Voir tout</button>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Date UTC</th>
+                      <th>Compte</th>
+                      <th>Action</th>
+                      <th>Statut</th>
+                      <th>Gain</th>
+                    </tr>
+                  </thead>
+                  <tbody id="dash-recent-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ACCOUNTS TAB -->
+        <section class="tab-panel" id="tab-accounts">
+          <div class="card">
+            <div class="card-header">
+              <h2>Relier / Ajouter un compte Instagram</h2>
+              <button class="btn btn-secondary btn-sm" id="btn-sync-all">Tout synchroniser (/accounts/add)</button>
+            </div>
+            <form id="form-add-account" class="form-grid-4">
+              <div class="field">
+                <label for="acc-username">Nom d'utilisateur Instagram</label>
+                <input id="acc-username" type="text" placeholder="@mon_compte ou URL profil" required />
+              </div>
+              <div class="field">
+                <label for="acc-country">Pays (ISO-2, optionnel)</label>
+                <input id="acc-country" type="text" maxlength="2" placeholder="FR, US..." />
+              </div>
+              <div class="field">
+                <label for="acc-proxy">Proxy (optionnel)</label>
+                <input id="acc-proxy" type="text" placeholder="http://user:pass@ip:port" />
+              </div>
+              <div class="field field-actions">
+                <label class="checkbox-inline">
+                  <input id="acc-sync-remote" type="checkbox" checked />
+                  <span>Lier sur PR.SOCIAL</span>
+                </label>
+                <button type="submit" class="btn btn-primary">Ajouter le compte</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Flotte Instagram (<span id="accounts-count">0</span>)</h2>
+              <input id="accounts-search" class="search-input" type="search" placeholder="Filtrer par pseudo..." />
+            </div>
+            <div id="accounts-list" class="accounts-grid"></div>
+          </div>
+        </section>
+
+        <!-- WORKER & LOGS TAB -->
+        <section class="tab-panel" id="tab-worker">
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-header">
+                <h2>Contrôle d'exécution</h2>
+                <span class="badge" id="worker-badge">idle</span>
+              </div>
+              <div class="btn-row wrap">
+                <button class="btn btn-primary" id="wk-btn-start">Démarrer en continu</button>
+                <button class="btn btn-secondary" id="wk-btn-start-dry">Continu (Dry-run)</button>
+                <button class="btn btn-danger hidden" id="wk-btn-stop">Arrêter le Worker</button>
+                <button class="btn btn-secondary" id="wk-btn-once">Exécuter 1 cycle</button>
+                <button class="btn btn-secondary" id="wk-btn-dry">Tester 1 cycle (Dry-run)</button>
+              </div>
+              <div class="worker-metrics" id="worker-metrics"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h2>Diagnostic système (Doctor)</h2>
+                <button class="btn btn-secondary btn-sm" id="btn-run-doctor">Lancer Doctor</button>
+              </div>
+              <div id="doctor-results" class="doctor-list">
+                <p class="muted">Cliquez sur « Lancer Doctor » pour vérifier .env, API PR.SOCIAL, Chromium et les sessions locales.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Logs temps réel</h2>
+              <div class="btn-row">
+                <label class="checkbox-inline">
+                  <input type="checkbox" id="logs-autoscroll" checked />
+                  <span>Défilement auto</span>
+                </label>
+                <button class="btn btn-ghost btn-sm" id="btn-clear-log-view">Vider l'écran</button>
+              </div>
+            </div>
+            <div class="terminal" id="live-logs"></div>
+          </div>
+        </section>
+
+        <!-- STATS TAB -->
+        <section class="tab-panel" id="tab-stats">
+          <div class="kpi-grid" id="stats-kpis"></div>
+
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-header">
+                <h2>Répartition par action</h2>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr><th>Action</th><th>Total</th><th>Validées</th><th>USD estimé</th></tr>
+                  </thead>
+                  <tbody id="stats-by-action"></tbody>
+                </table>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-header">
+                <h2>Performance par compte</h2>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr><th>Compte</th><th>Total</th><th>Validées</th><th>USD estimé</th></tr>
+                  </thead>
+                  <tbody id="stats-by-account"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Historique complet (earnings_log.csv)</h2>
+              <div class="filters-row">
+                <select id="filter-account"><option value="">Tous les comptes</option></select>
+                <select id="filter-action">
+                  <option value="">Toutes actions</option>
+                  <option value="follow">follow</option>
+                  <option value="like">like</option>
+                  <option value="like_confirm">like_confirm</option>
+                </select>
+                <select id="filter-status">
+                  <option value="">Tous statuts</option>
+                  <option value="on_check">on_check</option>
+                  <option value="settled">settled</option>
+                  <option value="canceled">canceled</option>
+                  <option value="ignored_blocked">ignored_blocked</option>
+                  <option value="ignored_transient">ignored_transient</option>
+                </select>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Horodatage UTC</th>
+                    <th>Order ID</th>
+                    <th>Compte</th>
+                    <th>Service</th>
+                    <th>Action</th>
+                    <th>Statut</th>
+                    <th>Reward</th>
+                  </tr>
+                </thead>
+                <tbody id="stats-history-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- SETTINGS & API KEYS TAB -->
+        <section class="tab-panel" id="tab-settings">
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-header">
+                <h2>Ajouter une clé API PR.SOCIAL</h2>
+              </div>
+              <p class="muted">Chaque clé est stockée côté serveur dans <code>data/api_keys.json</code> et synchronisée automatiquement avec <code>PRSA_TOKEN</code> dans <code>.env</code> pour la CLI.</p>
+              <form id="form-add-key" class="stack">
+                <div class="field">
+                  <label for="key-label">Nom du profil (optionnel)</label>
+                  <input id="key-label" type="text" placeholder="Ex: Flotte principale" />
+                </div>
+                <div class="field">
+                  <label for="key-token">Clé API (<code>prsa_...</code>)</label>
+                  <div class="input-with-btn">
+                    <input id="key-token" type="password" placeholder="prsa_..." required />
+                    <button type="button" class="btn btn-secondary btn-sm" id="btn-toggle-token">Afficher</button>
+                  </div>
+                </div>
+                <button type="submit" class="btn btn-primary">Ajouter et activer la clé</button>
+              </form>
+
+              <div class="divider"></div>
+              <h3>Clés enregistrées</h3>
+              <div id="keys-list" class="stack"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h2>Paramètres du Worker (accounts.json)</h2>
+              </div>
+              <form id="form-settings" class="stack">
+                <div class="form-grid-2">
+                  <div class="field">
+                    <label for="set-batch">Batch size (1 – 200)</label>
+                    <input id="set-batch" type="number" min="1" max="200" required />
+                  </div>
+                  <div class="field">
+                    <label for="set-ttl">Marge sécurité TTL (60 – 590 s)</label>
+                    <input id="set-ttl" type="number" min="60" max="590" required />
+                  </div>
+                  <div class="field">
+                    <label for="set-poll-min">Poll interval min (s)</label>
+                    <input id="set-poll-min" type="number" min="1" step="1" required />
+                  </div>
+                  <div class="field">
+                    <label for="set-poll-max">Poll interval max (s)</label>
+                    <input id="set-poll-max" type="number" min="1" step="1" required />
+                  </div>
+                  <div class="field">
+                    <label for="set-jit-min">Jitter action min (s)</label>
+                    <input id="set-jit-min" type="number" min="0" step="0.5" required />
+                  </div>
+                  <div class="field">
+                    <label for="set-jit-max">Jitter action max (s)</label>
+                    <input id="set-jit-max" type="number" min="0" step="0.5" required />
+                  </div>
+                </div>
+
+                <div class="field">
+                  <label for="set-program">PRSA_PROGRAM (optionnel, ex: monprogramme/1.0.0)</label>
+                  <input id="set-program" type="text" placeholder="Laisser vide par défaut" />
+                </div>
+
+                <label class="checkbox-inline">
+                  <input id="set-follow-first" type="checkbox" />
+                  <span>Prioriser <code>follow</code> avant <code>like</code></span>
+                </label>
+                <label class="checkbox-inline">
+                  <input id="set-headless" type="checkbox" />
+                  <span>Mode Headless (obligatoire dans Docker)</span>
+                </label>
+
+                <button type="submit" class="btn btn-primary">Enregistrer les paramètres</button>
+              </form>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Utilisation CLI dans Docker</h2>
+            </div>
+            <div class="cli-grid">
+              <div class="cli-box">
+                <div class="muted small">Diagnostic complet</div>
+                <code>docker compose exec prsocial python pr_bot.py doctor</code>
+              </div>
+              <div class="cli-box">
+                <div class="muted small">Statut &amp; Quotas</div>
+                <code>docker compose exec prsocial python pr_bot.py status</code>
+              </div>
+              <div class="cli-box">
+                <div class="muted small">Synchroniser la flotte</div>
+                <code>docker compose exec prsocial python pr_bot.py sync</code>
+              </div>
+              <div class="cli-box">
+                <div class="muted small">Importer sessionid en CLI</div>
+                <code>docker compose exec prsocial python pr_bot.py login &lt;user&gt; --sessionid &lt;val&gt;</code>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- MODAL CONTAINER -->
+  <div class="modal-backdrop hidden" id="modal-backdrop">
+    <div class="modal" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <h3 id="modal-title">Action</h3>
+        <button class="btn-icon" id="modal-close" aria-label="Fermer">&times;</button>
+      </div>
+      <div class="modal-body" id="modal-body"></div>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="toast-stack"></div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

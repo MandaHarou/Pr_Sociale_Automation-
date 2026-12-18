@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
 from pathlib import Path
 import random
 import re
@@ -88,6 +89,15 @@ def _has_sessionid(context: BrowserContext) -> bool:
     return any(c.get("name") == "sessionid" and bool(c.get("value")) for c in cookies)
 
 
+def _chromium_launch_args() -> list[str]:
+    """Return Chromium launch flags tuned for both desktop and container environments."""
+    args = ["--disable-dev-shm-usage"]
+    no_sandbox = os.environ.get("PRSA_CHROMIUM_NO_SANDBOX", "").strip().lower() in ("1", "true", "yes")
+    if no_sandbox or Path("/.dockerenv").exists():
+        args.extend(["--no-sandbox", "--disable-setuid-sandbox"])
+    return args
+
+
 def interactive_login(
     username: str,
     *,
@@ -110,6 +120,7 @@ def interactive_login(
             locale="en-US",
             user_agent=USER_AGENT,
             viewport={"width": 1280, "height": 840},
+            args=_chromium_launch_args(),
         )
         try:
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
@@ -163,6 +174,7 @@ def import_sessionid(
             locale="en-US",
             user_agent=USER_AGENT,
             viewport={"width": 1280, "height": 840},
+            args=_chromium_launch_args(),
         )
         try:
             ctx.add_cookies([
@@ -255,6 +267,7 @@ class InstagramExecutor:
             locale="en-US",
             user_agent=USER_AGENT,
             viewport={"width": 1280, "height": 840},
+            args=_chromium_launch_args(),
         )
         self._active_ctx = ctx
         self._active_key = key

@@ -8,6 +8,7 @@ import csv
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import random
 import shutil
@@ -833,9 +834,11 @@ def cmd_run(
 
 def build_parser() -> argparse.ArgumentParser:
     """Build the CLI argument parser."""
+    default_config = os.environ.get("PRSA_CONFIG_PATH", "accounts.json")
+    default_env = os.environ.get("PRSA_ENV_PATH", ".env")
     parser = argparse.ArgumentParser(description="PR.SOCIAL Instagram Worker Bot")
-    parser.add_argument("--config", default="accounts.json", help="Chemin vers accounts.json (optionnel)")
-    parser.add_argument("--env", default=".env", help="Chemin vers .env contenant PRSA_TOKEN")
+    parser.add_argument("--config", default=default_config, help="Chemin vers accounts.json (optionnel)")
+    parser.add_argument("--env", default=default_env, help="Chemin vers .env contenant PRSA_TOKEN")
 
     sub = parser.add_subparsers(dest="command", required=True)
     p_doc = sub.add_parser("doctor", help="Vérifie .env, API, Chromium et sessions locales")
@@ -857,14 +860,36 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--headed", action="store_true", help="Affiche le navigateur Chromium")
     p_run.add_argument("--dry-run", action="store_true", help="Simule le cycle sans prendre ni exécuter d'ordres")
     p_run.add_argument("--max-loops", type=int, default=None, help="Nombre maximal d'itérations")
+
+    p_web = sub.add_parser("web", help="Démarre l'interface Web (FastAPI + Uvicorn)")
+    p_web.add_argument("--host", default=os.environ.get("PRSA_WEB_HOST", "127.0.0.1"), help="Adresse d'écoute HTTP")
+    p_web.add_argument("--port", type=int, default=int(os.environ.get("PRSA_WEB_PORT", "8000")), help="Port HTTP")
+    p_web.add_argument("--reload", action="store_true", help="Rechargement automatique en développement")
     return parser
+
+
+def cmd_web(host: str, port: int, *, reload: bool = False, config_path: str, env_path: str) -> int:
+    """Start the FastAPI web server while keeping configured env/config paths."""
+    import uvicorn
+
+    os.environ["PRSA_CONFIG_PATH"] = config_path
+    os.environ["PRSA_ENV_PATH"] = env_path
+    uvicorn.run("web_app:app", host=host, port=port, reload=reload)
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint."""
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "web":
+        return cmd_web(args.host, args.port, reload=args.reload, config_path=args.config, env_path=args.env)
+
     cfg = load_config(args.config)
+    if os.environ.get("PRSA_PROFILES_DIR"):
+        cfg["profiles_dir"] = os.environ["PRSA_PROFILES_DIR"]
+    if os.environ.get("PRSA_EARNINGS_CSV"):
+        cfg["earnings_csv"] = os.environ["PRSA_EARNINGS_CSV"]
 
     try:
         client = PRSocialClient(env_path=args.env)

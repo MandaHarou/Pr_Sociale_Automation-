@@ -355,6 +355,13 @@ class TestBotOrchestration(unittest.TestCase):
                 rc = pr_bot.cmd_doctor(client, {"accounts": [{"username": "u1"}], "profiles_dir": str(pdir)}, config_path=cfg_path, env_path=".env")
             self.assertEqual(rc, 0)
 
+    def test_cli_web_subcommand_parses(self) -> None:
+        parser = pr_bot.build_parser()
+        args = parser.parse_args(["web", "--host", "0.0.0.0", "--port", "8080"])
+        self.assertEqual(args.command, "web")
+        self.assertEqual(args.host, "0.0.0.0")
+        self.assertEqual(args.port, 8080)
+
 
 if __name__ == "__main__":
     unittest.main()
